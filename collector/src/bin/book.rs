@@ -170,11 +170,14 @@ fn stream_kinds(market: &MarketConfig) -> Vec<MarketDataKind> {
 }
 
 /// The REST base for a Binance venue, when the venue is one the connector serves.
+///
+/// Spot and the two futures products are different markets that happen to share symbol names.
+/// They are separate hosts: a spot market read from `fapi` is a perpetual recorded under a spot
+/// label, which is what happened before spot had its own entry here.
 fn binance_api_root(venue: &str) -> Option<&'static str> {
     match venue.to_ascii_lowercase().as_str() {
-        "binance" | "binancespot" | "binance_spot" | "binancefuturesum" | "binance_futures" => {
-            Some("https://fapi.binance.com")
-        }
+        "binancespot" | "binance_spot" => Some("https://api.binance.com"),
+        "binance" | "binancefuturesum" | "binance_futures" => Some("https://fapi.binance.com"),
         "binancefuturescm" | "binance_coinm" => Some("https://dapi.binance.com"),
         _ => None,
     }
@@ -183,8 +186,9 @@ fn binance_api_root(venue: &str) -> Option<&'static str> {
 /// The websocket root for a Binance venue, when the venue is one the connector serves.
 fn binance_stream_root(venue: &str) -> Option<&'static str> {
     match venue.to_ascii_lowercase().as_str() {
-        "binance" | "binancespot" | "binance_spot" | "binancefuturesum" | "binance_futures" => {
-            Some("wss://fstream.binance.com")
+        "binancespot" | "binance_spot" => Some(connector::market_stream::BINANCE_SPOT_STREAM_ROOT),
+        "binance" | "binancefuturesum" | "binance_futures" => {
+            Some(connector::market_stream::BINANCE_FUTURES_STREAM_ROOT)
         }
         "binancefuturescm" | "binance_coinm" => Some("wss://dstream.binance.com"),
         _ => None,

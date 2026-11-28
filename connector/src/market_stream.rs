@@ -728,21 +728,54 @@ pub async fn start_bybit_market_stream(
 ///
 /// Binance serves high-frequency depth and trade frames on `/public/ws` and mark price, funding
 /// and book ticker on `/market/ws`; a test or simulation root takes everything on one connection.
+/// The Binance production root for USDⓈ-M perpetuals.
+pub const BINANCE_FUTURES_STREAM_ROOT: &str = "wss://fstream.binance.com";
+/// The Binance production endpoint for spot. Spot serves every public stream on one connection, so
+/// it needs no route split; the futures hosts are separate products, not an alternative for the
+/// same market — sending a spot symbol to `fstream` subscribes to a perpetual of that name instead.
+///
+/// The path is part of the endpoint: the bare host answers 404 "Invalid request path", so the
+/// root is the full `/ws` address, not a host a caller appends to.
+pub const BINANCE_SPOT_STREAM_ROOT: &str = "wss://stream.binance.com:9443/ws";
+
 fn market_stream_endpoints(stream_url: &str) -> Vec<(String, MarketStreamRoute)> {
-    const PRODUCTION_ROOT: &str = "wss://fstream.binance.com";
-    if stream_url == PRODUCTION_ROOT || stream_url.starts_with(&format!("{PRODUCTION_ROOT}/")) {
+    if stream_url == BINANCE_FUTURES_STREAM_ROOT
+        || stream_url.starts_with(&format!("{BINANCE_FUTURES_STREAM_ROOT}/"))
+    {
         return vec![
             (
-                format!("{PRODUCTION_ROOT}/public/ws"),
+                format!("{BINANCE_FUTURES_STREAM_ROOT}/public/ws"),
                 MarketStreamRoute::Public,
             ),
             (
-                format!("{PRODUCTION_ROOT}/market/ws"),
+                format!("{BINANCE_FUTURES_STREAM_ROOT}/market/ws"),
                 MarketStreamRoute::Market,
             ),
         ];
     }
     vec![(stream_url.to_owned(), MarketStreamRoute::All)]
+}
+
+#[cfg(test)]
+mod binance_endpoint_tests {
+    use super::*;
+
+    #[test]
+    fn the_spot_endpoint_carries_its_path_and_the_futures_roots_stay_as_they_are() {
+        // The bare spot host answers 404 "Invalid request path"; the address must include `/ws`.
+        assert_eq!(BINANCE_SPOT_STREAM_ROOT, "wss://stream.binance.com:9443/ws");
+        assert!(BINANCE_SPOT_STREAM_ROOT.contains("/ws"));
+
+        // A spot endpoint must not be expanded into the futures route hosts: those are perpetual
+        // products that only share the symbol's name.
+        let endpoints = market_stream_endpoints(BINANCE_SPOT_STREAM_ROOT);
+        assert_eq!(endpoints.len(), 1);
+        assert_eq!(endpoints[0].0, BINANCE_SPOT_STREAM_ROOT);
+        assert_eq!(endpoints[0].1, MarketStreamRoute::All);
+
+        let futures = market_stream_endpoints(BINANCE_FUTURES_STREAM_ROOT);
+        assert_eq!(futures.len(), 2);
+    }
 }
 
 #[cfg(test)]

@@ -121,6 +121,8 @@ pub struct MarketDataStream {
     rest_tx: QueueSender<(String, Result<rest::Depth, BinanceFuturesError>)>,
     rest_rx: QueueReceiver<(String, Result<rest::Depth, BinanceFuturesError>)>,
     route: MarketStreamRoute,
+    /// Whether this stream reads the spot product, which names its depth stream differently.
+    spot: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -176,8 +178,12 @@ impl MarketDataStream {
         route: MarketStreamRoute,
     ) -> Self {
         crate::ensure_rustls_crypto_provider();
+        // The product follows the REST base the client was built with, the same rule the depth
+        // snapshot path uses, so the two cannot disagree about which market is being read.
+        let spot = is_spot_base(client.base_url());
         let (rest_tx, rest_rx) = channel::<(String, Result<rest::Depth, BinanceFuturesError>)>(64);
         Self {
+            spot,
             client,
             ev_tx,
             command_rx,
@@ -243,7 +249,7 @@ impl MarketDataStream {
                 continue;
             }
             match kind {
-                MarketDataKind::Depth => format!("{symbol}@depth@0ms"),
+                MarketDataKind::Depth => depth_stream_name(symbol, self.spot),
                 MarketDataKind::Trades => format!("{symbol}@trade"),
                 MarketDataKind::Bbo | MarketDataKind::Ticker => format!("{symbol}@bookTicker"),
                 MarketDataKind::MarkPrice | MarketDataKind::FundingRate => {
@@ -257,7 +263,7 @@ impl MarketDataStream {
                 }
             };
             let stream = if let MarketDataKind::Depth = kind {
-                format!("{symbol}@depth@0ms")
+                depth_stream_name(symbol, self.spot)
             } else if let MarketDataKind::Trades = kind {
                 format!("{symbol}@trade")
             } else {
@@ -367,7 +373,7 @@ impl MarketDataStream {
             symbol: &data.symbol,
             bids: NativeDepthLevels::Owned(&data.bids),
             asks: NativeDepthLevels::Owned(&data.asks),
-            exchange_ts: data.transaction_time * 1_000_000,
+            exchange_ts: data.timestamp() * 1_000_000,
             receive_ts,
             stream,
         }) {
@@ -426,7 +432,7 @@ impl MarketDataStream {
             symbol,
             bids: NativeDepthLevels::Borrowed(data.bids.as_slice()),
             asks: NativeDepthLevels::Borrowed(data.asks.as_slice()),
-            exchange_ts: data.transaction_time * 1_000_000,
+            exchange_ts: data.timestamp() * 1_000_000,
             receive_ts,
             stream,
         }) {
@@ -453,7 +459,14 @@ impl MarketDataStream {
                     return;
                 };
                 match self.prev_u.get_mut(symbol) {
-                    Some(previous) if data.prev_update_id == *previous => {
+                    Some(previous)
+                        if continues_chain(
+                            data.prev_update_id,
+                            data.first_update_id,
+                            data.last_update_id,
+                            *previous,
+                        ) =>
+                    {
                         *previous = data.last_update_id;
                         self.publish_borrowed_depth_update(symbol, data, ws_recv_ts);
                     }
@@ -629,8 +642,16 @@ impl MarketDataStream {
                 if update.last_update_id < snapshot_sequence {
                     continue;
                 }
+                // The same rule the live chain uses: futures names its predecessor, spot states a
+                // range that must cover the next position. Checking `prev_update_id` here for a
+                // spot push compared against a value the venue never sent.
                 let valid = if bridged {
-                    update.prev_update_id == previous
+                    continues_chain(
+                        update.predecessor(),
+                        update.first_update_id,
+                        update.last_update_id,
+                        previous,
+                    )
                 } else {
                     update.first_update_id <= snapshot_sequence
                         && update.last_update_id >= snapshot_sequence
@@ -658,11 +679,14 @@ impl MarketDataStream {
             .expect("depth epoch exhausted");
         self.stream_epochs.insert(symbol.clone(), epoch);
         let snapshot_receive_ts = Utc::now().timestamp_nanos_opt().unwrap();
+        // Spot's snapshot states no time of its own; it is timed by when it was fetched.
+        let snapshot_exch_ts =
+            data.timestamp().unwrap_or(snapshot_receive_ts / 1_000_000) * 1_000_000;
         if self.ev_tx.try_send_native_market(NativeMarketBatch::Depth {
             symbol: &symbol,
             bids: NativeDepthLevels::Owned(&data.bids),
             asks: NativeDepthLevels::Owned(&data.asks),
-            exchange_ts: data.transaction_time * 1_000_000,
+            exchange_ts: snapshot_exch_ts,
             receive_ts: snapshot_receive_ts,
             stream: MarketStreamMetadata {
                 epoch,
@@ -680,7 +704,7 @@ impl MarketDataStream {
                 for (px, qty) in bids {
                     events.push(Event {
                         ev: LOCAL_BID_DEPTH_SNAPSHOT_EVENT,
-                        exch_ts: data.transaction_time * 1_000_000,
+                        exch_ts: snapshot_exch_ts,
                         local_ts: Utc::now().timestamp_nanos_opt().unwrap(),
                         order_id: 0,
                         px,
@@ -692,7 +716,7 @@ impl MarketDataStream {
                 for (px, qty) in asks {
                     events.push(Event {
                         ev: LOCAL_ASK_DEPTH_SNAPSHOT_EVENT,
-                        exch_ts: data.transaction_time * 1_000_000,
+                        exch_ts: snapshot_exch_ts,
                         local_ts: Utc::now().timestamp_nanos_opt().unwrap(),
                         order_id: 0,
                         px,
@@ -995,6 +1019,55 @@ impl MarketDataStream {
     }
 }
 
+/// Whether a REST base names Binance spot rather than one of its futures products.
+///
+/// Spot answers on `api.binance.com` with `/api/v3/...` paths; USDⓈ-M and COIN-M answer on
+/// `fapi`/`dapi` hosts. The host decides the product, so it is what the rest of the stream reads.
+fn is_spot_base(base_url: &str) -> bool {
+    // `dapi.binance.com` contains `api.binance.com` as a substring, so the futures hosts are
+    // excluded first rather than tested by containment alone.
+    let futures = base_url.contains("fapi.binance.com") || base_url.contains("dapi.binance.com");
+    if futures {
+        return false;
+    }
+    base_url.contains("api.binance.com") || base_url.contains("/api/v3")
+}
+
+/// The depth stream name for a product.
+///
+/// Futures publish a real-time book on `@depth@0ms`; spot has no such stream and answers a
+/// subscribe to it with nothing at all — the connection stays up and only trades arrive, which is
+/// why a spot market recorded trades and no book. Spot's fastest depth stream is `@depth@100ms`.
+fn depth_stream_name(symbol: &str, spot: bool) -> String {
+    if spot {
+        format!("{symbol}@depth@100ms")
+    } else {
+        format!("{symbol}@depth@0ms")
+    }
+}
+
+/// Whether a depth push continues the chain the book has already applied.
+///
+/// Binance states the predecessor explicitly on futures (`pu`), so the chain is exact: the push
+/// applies only when `pu` is the `u` of the last applied update. Spot states no predecessor; its
+/// contract is that the new `U..u` range covers the position the book holds next, checked as
+/// `U <= last + 1 && u >= last + 1`. Both rules reject a hole and accept a repeat, and a repeat is
+/// dropped by the sequence check downstream.
+fn continues_chain(
+    previous_of_push: Option<i64>,
+    first_update_id: i64,
+    last_update_id: i64,
+    last_applied: i64,
+) -> bool {
+    match previous_of_push {
+        Some(previous) => previous == last_applied,
+        None => {
+            first_update_id <= last_applied.saturating_add(1)
+                && last_update_id >= last_applied.saturating_add(1)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     /// A frame a venue sends that the adapter cannot read is one lost message. Tearing the socket
@@ -1028,6 +1101,51 @@ mod tests {
         assert!(
             !connect_body.contains("ConnectionAbort(\n                    \"depth bootstrap"),
             "a full staging buffer must request a snapshot, not abort the connection"
+        );
+    }
+
+    #[test]
+    fn the_product_is_read_from_the_rest_host() {
+        // Spot answers on api.binance.com; the futures products use fapi/dapi hosts. Judging by a
+        // `/api/v3` path instead missed the spot host and left spot on the futures rule.
+        assert!(super::is_spot_base("https://api.binance.com"));
+        assert!(!super::is_spot_base("https://fapi.binance.com"));
+        assert!(!super::is_spot_base("https://dapi.binance.com"));
+    }
+
+    #[test]
+    fn the_depth_stream_name_follows_the_product() {
+        // Spot has no `@depth@0ms`: a subscribe to it is accepted and then never delivers a book.
+        // Live check: `btcusdt@depth@0ms` on the spot host sent no depthUpdate in 8s while
+        // `btcusdt@depth@100ms` delivered one immediately.
+        assert_eq!(
+            super::depth_stream_name("btcusdt", true),
+            "btcusdt@depth@100ms"
+        );
+        assert_eq!(
+            super::depth_stream_name("btcusdt", false),
+            "btcusdt@depth@0ms"
+        );
+    }
+
+    #[test]
+    fn the_sequence_chain_accepts_futures_and_spot_rules() {
+        // Futures states the predecessor: only `pu == last applied u` continues.
+        assert!(super::continues_chain(Some(100), 101, 105, 100));
+        assert!(!super::continues_chain(Some(99), 100, 105, 100), "stale pu");
+        assert!(!super::continues_chain(Some(105), 106, 110, 100), "hole");
+
+        // Spot states no predecessor: the new range must cover the next position.
+        // Live shape: snapshot lastUpdateId=103873490973, then U=103873491022 u=103873491030.
+        assert!(super::continues_chain(None, 101, 105, 100));
+        assert!(
+            super::continues_chain(None, 95, 105, 100),
+            "overlapping replay"
+        );
+        assert!(!super::continues_chain(None, 106, 110, 100), "hole");
+        assert!(
+            super::continues_chain(None, 100, 105, 100),
+            "a push starting at the held id is not a hole"
         );
     }
 
@@ -1197,8 +1315,8 @@ mod tests {
             "btcusdt".to_owned(),
             rest::Depth {
                 last_update_id: 10,
-                event_time: 1,
-                transaction_time: 1,
+                event_time: Some(1),
+                transaction_time: Some(1),
                 bids: vec![("100".to_owned(), "1".to_owned())],
                 asks: vec![("101".to_owned(), "2".to_owned())],
             },
@@ -1246,8 +1364,8 @@ mod tests {
             "btcusdt".to_owned(),
             rest::Depth {
                 last_update_id: 20,
-                event_time: 4,
-                transaction_time: 4,
+                event_time: Some(4),
+                transaction_time: Some(4),
                 bids: vec![],
                 asks: vec![],
             },
