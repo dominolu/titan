@@ -511,6 +511,26 @@ impl MarketDataStream {
                 });
             }
             EventStream::Trade(data) => {
+                // A trade notice (`X: "NA"`) carries no execution: the price and quantity are both
+                // zero and the id names no fill at the venue. Publishing one put placeholder rows
+                // in the trade files at timestamps where nothing traded. A non-positive price or
+                // quantity is the same thing stated differently, and is dropped here rather than
+                // recorded: a trade record with price 0 is never a fact about the venue.
+                let execution_is_usable = data.price.is_finite()
+                    && data.price > 0.0
+                    && data.qty.is_finite()
+                    && data.qty > 0.0;
+                if data.execution_type.as_deref() == Some("NA") || !execution_is_usable {
+                    debug!(
+                        symbol = %data.symbol,
+                        id = data.id,
+                        price = data.price,
+                        qty = data.qty,
+                        execution_type = ?data.execution_type,
+                        "trade notice without an execution, not published"
+                    );
+                    return;
+                }
                 let symbol = data.symbol.clone();
                 if self.ev_tx.try_send_native_market(NativeMarketBatch::Trade {
                     symbol: &data.symbol,
@@ -1009,6 +1029,33 @@ mod tests {
             !connect_body.contains("ConnectionAbort(\n                    \"depth bootstrap"),
             "a full staging buffer must request a snapshot, not abort the connection"
         );
+    }
+
+    #[test]
+    fn a_trade_notice_is_recognised_as_having_no_execution() {
+        // Copied from the live socket. `X: "NA"` marks a notice rather than a fill: the price and
+        // quantity are both "0" and the id names nothing at the venue. Publishing one wrote
+        // `price: 0, qty: 0` rows into the trade files at timestamps where no trade happened.
+        let notice = r#"{"e":"trade","E":1795848444056,"T":1795848444056,"s":"XAUUSDT","t":264942918,"p":"0","q":"0","X":"NA","m":true,"st":1}"#;
+        let parsed = serde_json::from_str::<super::stream::EventStream<'_>>(notice)
+            .expect("the notice parses");
+        match parsed {
+            super::stream::EventStream::Trade(trade) => {
+                assert_eq!(trade.execution_type.as_deref(), Some("NA"));
+                assert_eq!(trade.price, 0.0);
+                assert_eq!(trade.qty, 0.0);
+            }
+            other => panic!("expected a trade, got {other:?}"),
+        }
+
+        let fill = r#"{"e":"trade","E":1,"T":1,"s":"XAUUSDT","t":1,"p":"3664.97","q":"2.545","X":"MARKET","m":true,"st":1}"#;
+        match serde_json::from_str::<super::stream::EventStream<'_>>(fill).unwrap() {
+            super::stream::EventStream::Trade(trade) => {
+                assert_eq!(trade.execution_type.as_deref(), Some("MARKET"));
+                assert!(trade.price > 0.0 && trade.qty > 0.0);
+            }
+            other => panic!("expected a trade, got {other:?}"),
+        }
     }
 
     #[test]

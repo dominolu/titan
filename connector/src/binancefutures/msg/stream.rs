@@ -210,6 +210,15 @@ pub struct Trade {
     pub qty: f64,
     #[serde(rename = "m")]
     pub is_the_buyer_the_market_maker: bool,
+    /// Binance's discriminator for the trade's execution type: `MARKET` for a real fill and `NA`
+    /// for a notice that carries no execution (`p` and `q` are both `"0"`). OKX-style venues do not
+    /// have it, so it is optional and absent frames are treated as ordinary trades.
+    ///
+    /// A notice is not a trade: recording one put `price: 0, qty: 0` rows in the trade files, with
+    /// trade ids the venue does not have, at timestamps where no trade happened.
+    #[serde(rename = "X")]
+    #[serde(default)]
+    pub execution_type: Option<String>,
 }
 
 #[derive(Deserialize, Debug)]
