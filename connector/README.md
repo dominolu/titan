@@ -33,6 +33,8 @@ real credentials or submit live orders. Hyperliquid has completed public
 REST/WS, private reconnect, submit/amend/cancel, full-fill and partial-fill acceptance; see the
 [`Hyperliquid mainnet acceptance report`](../docs/validation/hyperliquid_2026-09-07/README.md).
 
+`live verified` 表示已有主网验收记录；`live scoped` 表示限定账户与品种的验收，Gate CrossEx 当前为 Gate BTC 被动下单、改单和撤单；`beta` 表示已通过非实盘验证，私有账户和实盘交易验收待完成。接入新 venue 的分层、必选不变式与工厂同步清单见 [Broker 分层与接入规范](../docs/broker_implementation_spec.md)。
+
 ## Order safety
 
 Binance Futures, OKX and Hyperliquid refresh an exchange-side scheduled-cancel heartbeat while

@@ -31,6 +31,7 @@ titan-persistence = { path = "../titan-persistence" }
 titan-market-service = { path = "../titan-market-service" }
 titan-account-service = { path = "../titan-account-service" }
 titan-strategy-runtime = { path = "../titan-strategy-runtime" }
+titan-crossex-service = { path = "../titan-crossex-service" }
 connector = { path = "../../connector" }
 semver = "1"
 tracing-subscriber = { version = "0.3.22", features = ["env-filter"] }

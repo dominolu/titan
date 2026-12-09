@@ -12,6 +12,7 @@ members = [
   "crates/titan-strategy-runtime",
   "crates/titan-l2-book",
   "crates/titan-cli",
+  "crates/titan-crossex-service",
   "collector",
   "connector"]
 

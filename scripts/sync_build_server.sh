@@ -62,12 +62,36 @@ local_archive="$(mktemp "${TMPDIR:-/tmp}/titan-sync.XXXXXX")"
 member_list="$(mktemp "${TMPDIR:-/tmp}/titan-sync-list.XXXXXX")"
 trap 'rm -rf "$staging" "$local_archive" "$member_list"' EXIT
 
-cp -a "$repo_root/." "$staging/"
-rm -rf "$staging/target" "$staging"/target-* "$staging/.git" "$staging/web/node_modules" \
-    "$staging/internal-docs" "$staging/.secrets"
-if (( ! full )); then
-    rm -rf "$staging/data" "$staging/backtest_reports"
-fi
+# Filter at the root while copying. Copying the whole worktree and removing target/ afterwards
+# first duplicates every local build artifact into TMPDIR; that directory can be tens of gigabytes.
+# Filtering only root entries also preserves source trees such as hftbacktest/src/backtest/data.
+while IFS= read -r -d '' entry; do
+    name="${entry##*/}"
+    case "$name" in
+        target|target-*|.git|.venv|internal-docs|.secrets)
+            continue
+            ;;
+        .codegraph)
+            mkdir -p "$staging/.codegraph"
+            while IFS= read -r -d '' graph_file; do
+                mkdir -p "$staging/$(dirname "$graph_file")"
+                cp -a "$repo_root/$graph_file" "$staging/$graph_file"
+            done < <(git -C "$repo_root" ls-files -z -- .codegraph)
+            ;;
+        data|backtest_reports)
+            (( full )) || continue
+            ;;
+    esac
+    if [[ "$name" == web ]]; then
+        mkdir -p "$staging/web"
+        while IFS= read -r -d '' web_entry; do
+            [[ "${web_entry##*/}" == node_modules ]] && continue
+            cp -a "$web_entry" "$staging/web/"
+        done < <(find "$entry" -mindepth 1 -maxdepth 1 -print0)
+    else
+        cp -a "$entry" "$staging/"
+    fi
+done < <(find "$repo_root" -mindepth 1 -maxdepth 1 -print0)
 
 # One archive, one file, one scp: the local rsync is openrsync, which speaks an older protocol than
 # the server's rsync 3, and a per-file round trip over this link made a one-gigabyte tree take tens

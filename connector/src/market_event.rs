@@ -389,7 +389,7 @@ fn publish_event(
                 .get(symbol)
                 .copied()
                 .ok_or_else(|| ConnectorError::new(format!("unbound symbol {symbol}")))?;
-            if !is_active(active_kinds, asset_id, MarketDataKind::Depth) {
+            if !invalidation_active(active_kinds, asset_id) {
                 return Ok(());
             }
             let mut payload = Vec::with_capacity(12);
@@ -676,6 +676,19 @@ fn is_active(
         .is_some_and(|kinds| kinds.contains(&kind))
 }
 
+fn invalidation_active(
+    active_kinds: &Mutex<HashMap<AssetId, HashSet<MarketDataKind>>>,
+    asset_id: AssetId,
+) -> bool {
+    active_kinds
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&asset_id)
+        .is_some_and(|kinds| {
+            kinds.contains(&MarketDataKind::Depth) || kinds.contains(&MarketDataKind::Bbo)
+        })
+}
+
 pub(crate) fn scaled(value: f64, unit: f64, field: &str) -> Result<i64, ConnectorError> {
     crate::units::integer_units(value, unit, true)
         .map_err(|error| ConnectorError::new(format!("{field}: {error}")))
@@ -683,8 +696,13 @@ pub(crate) fn scaled(value: f64, unit: f64, field: &str) -> Result<i64, Connecto
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_exact_decimal, scaled};
+    use super::{invalidation_active, parse_exact_decimal, scaled};
+    use std::{
+        collections::{HashMap, HashSet},
+        sync::Mutex,
+    };
     use titan_domain_types::DecimalUnit;
+    use titan_market_service::{AssetId, MarketDataKind};
 
     #[test]
     fn decimal_scaling_rejects_invalid_values() {
@@ -713,5 +731,15 @@ mod tests {
         );
         assert!(parse_exact_decimal("1.25", tick, "price").is_err());
         assert!(parse_exact_decimal("1e-4", lot, "quantity").is_err());
+    }
+
+    #[test]
+    fn invalidation_is_forwarded_for_bbo_only_subscriptions() {
+        let active = Mutex::new(HashMap::from([(
+            AssetId(7),
+            HashSet::from([MarketDataKind::Bbo]),
+        )]));
+        assert!(invalidation_active(&active, AssetId(7)));
+        assert!(!invalidation_active(&active, AssetId(8)));
     }
 }
