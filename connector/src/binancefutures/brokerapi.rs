@@ -994,7 +994,7 @@ impl BrokerApi for BinanceFuturesClient {
                     qty: q.parse().unwrap_or(0.0),
                 })
                 .collect(),
-            timestamp: depth.event_time,
+            timestamp: depth.timestamp().unwrap_or_default(),
         })
     }
 

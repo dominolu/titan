@@ -14,6 +14,10 @@ use titan_account_service::{
     TracingExecutionObserver,
 };
 use titan_core_types::{ActivationGate, ComponentIdentity, CoreError, EventPublisher};
+use titan_crossex_service::{
+    CrossExService, CrossExServiceConfig, CrossExServiceSnapshot, OPPORTUNITY_EVENT,
+    OPPORTUNITY_SCHEMA_VERSION,
+};
 use titan_event_engine::{EventClass, EventEngine, EventEngineConfig, EventEngineHandle, PoolKind};
 use titan_market_service::{
     MARKET_EVENT_SCHEMA_VERSION, MARKET_EVENT_TYPES, MarketAdminService, MarketConnectorFactory,
@@ -38,6 +42,8 @@ pub struct ApplicationConfig {
     pub event_engine: EventEngineConfig,
     #[serde(default)]
     pub market_service: MarketServiceConfig,
+    #[serde(default)]
+    pub crossex_service: CrossExServiceConfig,
     #[serde(default)]
     pub account_service: AccountServiceConfig,
     #[serde(default)]
@@ -192,6 +198,7 @@ impl Default for ExecutionServiceConfig {
 pub struct AdaptedConfiguration {
     pub event_engine: EventEngineConfig,
     pub market_service: MarketServiceConfig,
+    pub crossex_service: CrossExServiceConfig,
     pub account_service: AccountServiceConfig,
     pub execution: ExecutionServiceConfig,
     pub market_sources: Vec<MarketSourceDefinition>,
@@ -278,6 +285,10 @@ impl ConfigurationAdapter {
             .event_engine
             .validate()
             .map_err(|error| ConfigurationError::Invalid(error.to_string()))?;
+        config
+            .crossex_service
+            .validate_market_sources(&config.market_sources)
+            .map_err(|error| ConfigurationError::Invalid(error.to_string()))?;
 
         if config.market_service.max_sources == 0
             || config.market_service.max_instruments == 0
@@ -357,6 +368,7 @@ impl ConfigurationAdapter {
         Ok(AdaptedConfiguration {
             event_engine: config.event_engine,
             market_service: config.market_service,
+            crossex_service: config.crossex_service,
             account_service: config.account_service,
             execution: config.execution,
             market_sources: config.market_sources,
@@ -386,6 +398,8 @@ pub enum ApplicationRuntimeError {
     Account(String),
     #[error("strategy runtime definition failed: {0}")]
     Strategy(String),
+    #[error("CrossEx analysis runtime failed: {0}")]
+    CrossEx(String),
     #[error("runtime shutdown failed: {0}")]
     Shutdown(String),
 }
@@ -394,6 +408,8 @@ pub struct TradingRuntime {
     events: Arc<EventEngine>,
     event_handle: Arc<EventEngineHandle>,
     market: Arc<MarketServiceCore>,
+    crossex: Option<CrossExService>,
+    crossex_config: CrossExServiceConfig,
     account: Arc<AccountServiceCore>,
     strategy: Option<Arc<StrategyServiceCore>>,
     execution: ExecutionRuntime,
@@ -448,6 +464,7 @@ impl TradingRuntime {
         let AdaptedConfiguration {
             event_engine,
             market_service,
+            crossex_service,
             account_service,
             execution: execution_config,
             market_sources,
@@ -681,6 +698,8 @@ impl TradingRuntime {
             events,
             event_handle,
             market,
+            crossex: None,
+            crossex_config: crossex_service,
             account,
             strategy,
             execution,
@@ -708,6 +727,9 @@ impl TradingRuntime {
 
     pub fn strategy_service(&self) -> Option<&Arc<StrategyServiceCore>> {
         self.strategy.as_ref()
+    }
+    pub fn crossex_service(&self) -> Option<CrossExServiceSnapshot> {
+        self.crossex.as_ref().map(CrossExService::snapshot)
     }
     pub fn account_service(&self) -> &Arc<AccountServiceCore> {
         &self.account
@@ -761,6 +783,26 @@ impl TradingRuntime {
                 return Err(ApplicationRuntimeError::Shutdown(format!(
                     "market {}: {:?}: {}",
                     entry.source_key, health.state, health.message
+                )));
+            }
+        }
+        if let Some(service) = &self.crossex {
+            let snapshot = service.snapshot();
+            if snapshot.state != titan_crossex_service::CrossExServiceState::Running
+                || snapshot.last_publish_error.is_some()
+                || snapshot.lane_health.is_none_or(|health| {
+                    matches!(
+                        health.state,
+                        titan_event_engine::SubscriberState::Lagging
+                            | titan_event_engine::SubscriberState::Failed
+                            | titan_event_engine::SubscriberState::ResyncRequired
+                            | titan_event_engine::SubscriberState::Stopped
+                    )
+                })
+            {
+                return Err(ApplicationRuntimeError::Shutdown(format!(
+                    "CrossEx data service unhealthy: {:?}",
+                    snapshot.state
                 )));
             }
         }
@@ -818,6 +860,11 @@ impl TradingRuntime {
             && let Err(error) = journal.close(deadline)
         {
             failures.push(format!("account recorder: {error}"));
+        }
+        if let Some(mut service) = self.crossex.take()
+            && let Err(error) = service.shutdown(deadline)
+        {
+            failures.push(format!("CrossEx data service: {error}"));
         }
         if let Err(error) = self.market.quiesce_all(deadline) {
             failures.push(format!("market quiesce: {error}"));
@@ -885,6 +932,25 @@ impl TradingRuntime {
                     }
                 }
             }
+        }
+
+        if self.crossex_config.enabled {
+            let publisher = service_publisher(
+                self.event_handle.clone(),
+                "titan.crossex",
+                [(OPPORTUNITY_EVENT, OPPORTUNITY_SCHEMA_VERSION)],
+            );
+            let mut service = CrossExService::new(
+                self.event_handle.clone(),
+                self.market.clone(),
+                self.crossex_config.clone(),
+                publisher,
+            )
+            .map_err(|error| ApplicationRuntimeError::CrossEx(error.to_string()))?;
+            service
+                .start()
+                .map_err(|error| ApplicationRuntimeError::CrossEx(error.to_string()))?;
+            self.crossex = Some(service);
         }
 
         if !accounts.is_empty() {
@@ -1019,6 +1085,14 @@ fn register_event_catalog(events: &EventEngineHandle) -> Result<(), CoreError> {
             FILL_EVENT,
             ACCOUNT_EVENT_SCHEMA_VERSION,
             EventClass::Critical,
+            PoolKind::SmallEvent,
+        )
+        .map_err(event_error)?;
+    events
+        .register_event(
+            OPPORTUNITY_EVENT,
+            OPPORTUNITY_SCHEMA_VERSION,
+            EventClass::Market,
             PoolKind::SmallEvent,
         )
         .map_err(event_error)?;
@@ -1560,6 +1634,7 @@ definition_version = 1
             schema_version: APPLICATION_CONFIG_SCHEMA_VERSION,
             event_engine: EventEngineConfig::default(),
             market_service: MarketServiceConfig::default(),
+            crossex_service: CrossExServiceConfig::default(),
             account_service: AccountServiceConfig::default(),
             strategy_service: StrategyServiceConfig::default(),
             execution: ExecutionServiceConfig::default(),
@@ -1631,6 +1706,7 @@ definition_version = 1
         let adapted = ConfigurationAdapter::adapt(config, Path::new(".")).unwrap();
         assert_eq!(adapted.execution.worker_threads, 2);
         assert_eq!(adapted.market_service.max_sources, 16);
+        assert!(!adapted.crossex_service.enabled);
 
         let mut config = application();
         config.execution.max_active_tasks = 0;
@@ -1638,6 +1714,44 @@ definition_version = 1
             ConfigurationAdapter::adapt(config, Path::new(".")),
             Err(ConfigurationError::Invalid(_))
         ));
+    }
+
+    #[test]
+    fn crossex_universe_parses_from_application_toml_and_defaults_closed() {
+        let legacy: ApplicationConfig = toml::from_str("schema_version = 1").unwrap();
+        assert!(!legacy.crossex_service.enabled);
+
+        let configured = r#"
+schema_version = 1
+[crossex_service]
+enabled = true
+market_sources = ["venue_a", "venue_b"]
+product_kinds = ["linear_perpetual"]
+market_data = ["bbo"]
+max_quote_age_ms = 250
+max_cross_leg_skew_ms = 100
+minimum_samples = 2
+sample_interval_ms = 1000
+lookback_seconds = 60
+max_pairs_per_asset = 1
+max_total_pairs = 10
+max_total_samples = 1000
+lane_capacity = 128
+[[crossex_service.instruments]]
+source_key = "venue_a"
+asset_id = 1
+economic_asset_key = "BTC"
+product_kind = "linear_perpetual"
+[[crossex_service.instruments]]
+source_key = "venue_b"
+asset_id = 2
+economic_asset_key = "BTC"
+product_kind = "linear_perpetual"
+"#;
+        let parsed: ApplicationConfig = toml::from_str(configured).unwrap();
+        assert!(parsed.crossex_service.enabled);
+        assert_eq!(parsed.crossex_service.market_sources.len(), 2);
+        assert_eq!(parsed.crossex_service.instruments.len(), 2);
     }
 
     #[test]

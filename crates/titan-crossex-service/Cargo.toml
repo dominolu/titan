@@ -1,0 +1,15 @@
+[package]
+name = "titan-crossex-service"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94.0"
+
+[dependencies]
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+titan-core-types = { path = "../titan-core-types" }
+titan-domain-types = { path = "../titan-domain-types" }
+titan-event-engine = { path = "../titan-event-engine" }
+titan-market-service = { path = "../titan-market-service" }

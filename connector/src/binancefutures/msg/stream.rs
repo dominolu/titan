@@ -112,8 +112,11 @@ pub enum EventStream<'a> {
 
 #[derive(Deserialize, Debug)]
 pub struct Depth<'a> {
+    /// Binance's futures push carries the transaction time; the spot push carries only the event
+    /// time. `None` here means "the venue did not state one", and the event time stands in for it.
     #[serde(rename = "T")]
-    pub transaction_time: i64,
+    #[serde(default)]
+    pub transaction_time: Option<i64>,
     #[serde(rename = "E")]
     pub event_time: i64,
     #[serde(rename = "s")]
@@ -126,14 +129,25 @@ pub struct Depth<'a> {
     pub first_update_id: i64,
     #[serde(rename = "u")]
     pub last_update_id: i64,
+    /// The predecessor of `U` on futures. Spot states none: its chain is checked as
+    /// `U <= expected <= u` against the previous `u` instead.
     #[serde(rename = "pu")]
-    pub prev_update_id: i64,
+    #[serde(default)]
+    pub prev_update_id: Option<i64>,
     #[serde(rename = "b")]
     #[serde(borrow)]
     pub bids: SmallVec<[(&'a str, &'a str); 64]>,
     #[serde(rename = "a")]
     #[serde(borrow)]
     pub asks: SmallVec<[(&'a str, &'a str); 64]>,
+}
+
+impl Depth<'_> {
+    /// The time this update is stamped with: the venue's transaction time when it states one, its
+    /// event time otherwise.
+    pub fn timestamp(&self) -> i64 {
+        self.transaction_time.unwrap_or(self.event_time)
+    }
 }
 
 #[derive(Debug)]
@@ -148,15 +162,28 @@ pub struct OwnedDepth {
     pub asks: Vec<(String, String)>,
 }
 
+impl OwnedDepth {
+    /// The time this update is stamped with; `into_owned` already resolved the fallback.
+    pub fn timestamp(&self) -> i64 {
+        self.transaction_time
+    }
+
+    /// The predecessor the venue stated, if it stated one. Spot states none, and `-1` must not be
+    /// used as a stand-in: it would compare unequal to every applied sequence.
+    pub fn predecessor(&self) -> Option<i64> {
+        (self.prev_update_id >= 0).then_some(self.prev_update_id)
+    }
+}
+
 impl Depth<'_> {
     pub fn into_owned(self, symbol: String) -> OwnedDepth {
         OwnedDepth {
-            transaction_time: self.transaction_time,
+            transaction_time: self.timestamp(),
             event_time: self.event_time,
             symbol,
             first_update_id: self.first_update_id,
             last_update_id: self.last_update_id,
-            prev_update_id: self.prev_update_id,
+            prev_update_id: self.prev_update_id.unwrap_or(-1),
             bids: self
                 .bids
                 .into_iter()
@@ -210,6 +237,15 @@ pub struct Trade {
     pub qty: f64,
     #[serde(rename = "m")]
     pub is_the_buyer_the_market_maker: bool,
+    /// Binance's discriminator for the trade's execution type: `MARKET` for a real fill and `NA`
+    /// for a notice that carries no execution (`p` and `q` are both `"0"`). OKX-style venues do not
+    /// have it, so it is optional and absent frames are treated as ordinary trades.
+    ///
+    /// A notice is not a trade: recording one put `price: 0, qty: 0` rows in the trade files, with
+    /// trade ids the venue does not have, at timestamps where no trade happened.
+    #[serde(rename = "X")]
+    #[serde(default)]
+    pub execution_type: Option<String>,
 }
 
 #[derive(Deserialize, Debug)]

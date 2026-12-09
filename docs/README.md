@@ -23,6 +23,7 @@
 - [永续 DEX 与跨所交易实施及验收计划](cross_venue_implementation_plan.md)
 - [Lighter、Backpack、Variational 接入与能力边界](exchange_onboarding.md)：[全量 API 验证和剩余条件](verification/2026-10-31/native-venues-all-api/README.md)。
 - [三家交易所全部已公开原生 API 目录](exchange_api_catalog.md)
+- [Broker 分层与接入规范](broker_implementation_spec.md)：传输层统一、接入不变式与迁移顺序
 
 ## 架构与发布
 
@@ -30,6 +31,7 @@
 - [管理平台需求文档](management_console_requirements.md)
 - [Web 管理模块技术方案](web_console_technical_plan.md)
 - [数据持久化设计：SQLite 恢复与可替换后端](data_persistence_design.md)
+- [CrossEx 跨所套利数据分析服务技术设计](crossex_analysis_service_design.md)：配置化行情范围、BBO 初筛、统计分析与事件边界
 - [行情录制存储格式 v1：可调网格 Top-N CSR + tick 偏移](market_data_recording_design.md)
 - [行情录制格式 v1 实施技术方案（最小实现）](market_data_recording_implementation_plan.md)
 - [永续 DEX 与跨所交易技术设计](cross_venue_trading_design.md)

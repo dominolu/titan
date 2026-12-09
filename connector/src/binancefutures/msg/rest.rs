@@ -636,10 +636,21 @@ pub struct PositionInformationV2 {
 pub struct Depth {
     #[serde(rename = "lastUpdateId")]
     pub last_update_id: i64,
+    /// Futures states the event time and the transaction time on the snapshot; spot states
+    /// neither, and its snapshot is timed by when it was fetched.
     #[serde(rename = "E")]
-    pub event_time: i64,
+    #[serde(default)]
+    pub event_time: Option<i64>,
     #[serde(rename = "T")]
-    pub transaction_time: i64,
+    #[serde(default)]
+    pub transaction_time: Option<i64>,
     pub bids: Vec<(String, String)>,
     pub asks: Vec<(String, String)>,
+}
+
+impl Depth {
+    /// The snapshot's own time, when the venue states one.
+    pub fn timestamp(&self) -> Option<i64> {
+        self.transaction_time.or(self.event_time)
+    }
 }

@@ -526,3 +526,25 @@
 - **验证**：fmt/check/Clippy `-D warnings` 通过，957 Rust、2 doctest、185 SDK、CLI 集成测试与三个守卫脚本通过；
   全部非实盘、未联网交易所元数据。证据见[V14 状态](../verification/2026-11-13/symbol-units-p0/STATUS.md)，
   剩余阻断为签名密钥（产物重签）与交易所授权（在线元数据拉取）。
+
+## 29. 行情采集的适配层与 REST 轮询归属（2026-11-26）
+
+- 连接器存在两条行情发布路径：原生批量（`NativeMarketBatch`，Binance）与归一化事件（`FeedBatch`，OKX、Hyperliquid）。适配层必须对两条路径处理同一种记录；只为原生路径实现成交，会让另一个交易所在"盘口完整"的表象下整天没有成交。新增记录类型时先问"哪条发布路径会产生它"。
+- 成交不是盘口档位：不进 tick/qty 网格换算，按交易所原文存；数量或价格不可解析时丢弃并诊断，不落 0 值。盘口上无法解析的数量必须让本地盘口重同步，不能当成 0 删除该档——那会静默改变盘口，并在下一次 checksum 检查时以"重同步"的形式暴露成别的原因。
+- 仅 REST 可得的字段（OI、部分交易所的资金费）在 connector 的 market stream 内轮询并发布为 `PublishEvent`，由适配层统一转成辅助记录；recorder 不按交易所维护 REST 端点。轮询任务挂在 stream handle 生命周期上，handle 停止即停止。
+- 报告里的"段数异常"不能直接归因为 epoch 变化：段轮转只由 gap 驱动，而 gap 的成因有断链、序列断链、checksum 失配等多种。核实要先取每段 gap 控制块，再改轮转规则。
+- 采集端与 connector 的集成测试里，WS 与 REST 要各用一个 HTTP stub：WS 连接会先发出一份 HTTP 请求，共用一个 stub 时"谁拿到哪份响应"完全依赖时序。
+
+- 跨交易所传递数值时，单位和值必须一起发布：OI 以合约数还是币本位引用，不能由消费端按交易所猜，否则同一个数字会挂在不同口径下。轮询发布的事件带 `unit`，适配层原样传递。
+
+验证：collector 与 connector 全量 505 项通过，Clippy `-D warnings` 与 fmt 通过；未连接真实交易所，修复后无部署证据。
+
+## 30. CrossEx 分析服务的身份、预算与事件语义（2026-12-08）
+
+- 跨所 universe 必须显式绑定 `(source_key, asset_id) → economic_asset_key/product_kind`；本地 asset id 或原生 symbol 都不能单独证明两腿可比。只按相同经济资产、产品类型和 quote currency 建组，行情单位继续复用 MarketService binding。
+- 每个无序跨来源组合有两个方向状态。`max_total_pairs` 应限制实际分配的方向状态，滚动样本预算按方向状态数乘窗口容量在构建 pair 状态前校验；`max_pairs_per_asset` 应跨该资产的所有 quote group 累计，避免拆组绕过上限。
+- 机会事件的身份序号属于专用 EventEngine source stream；不能把所有 CrossEx 发布默认为 source 0。event payload 序号须与事件元数据 source sequence 一致，source id 则不进入可复现配置 digest。
+- V1 事件中的多头/空头身份、BBO、年龄和 watermark 数组统一按 long/short 顺序；每腿公开精确 tick、lot、乘数，供消费者按整数行情单位复原，分析用浮点 edge/size 不能被解释为精确下单数量。
+- 行情 lane 失效时应在健康状态转换时使依赖 pair 失效，并通过有界 dirty 队列重试撤回；持续不健康期间不要每个监控周期重复扫描全 universe。订阅启动失败要报告回滚订阅或 lane 清理失败，不能静默丢弃。
+- 验证证据：[CrossEx 数据分析服务验证](../verification/2026-12-08/crossex-analysis/README.md)。该证据覆盖首版实现的定向服务、connector 与 CLI 配置测试；之后对事件类型和 pair 预算的修改必须重新在 titan-build 验证，旧报告不作为新源码的通过证明。
+- 2026-12-09 在 titan-build 使用隔离 Python 环境完成后续复验：`cargo check --workspace --all-targets --all-features` 与 `cargo test --workspace --all-targets --all-features` 通过。历史定向验证记录仍保留，详见同一验证摘要的后续复验章节。

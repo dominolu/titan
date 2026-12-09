@@ -1,5 +1,8 @@
 # 官方原生 API 覆盖目录
 
+> 跨所能力对照（GATE、CrossEx、BYBIT、LIGHTER、ASTER、DERIBIT、KRAKEN）见
+> [交易所能力清单](venue_capability_matrix.md)。
+
 核对日期：2026-10-31。以下是已生成命名 Rust 接口的官方公开路由；编译、协议测试及实盘状态见 [接入说明](exchange_onboarding.md)。不把未公开的交易协议、内部接口或成功受理当作已完成实盘验收。
 
 ## Backpack（75 个 HTTP 操作）

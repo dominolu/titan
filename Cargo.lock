@@ -2423,6 +2423,7 @@ dependencies = [
  "futures-util",
  "hftbacktest",
  "hmac 0.12.1",
+ "libc",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
@@ -6734,6 +6735,7 @@ dependencies = [
  "thiserror",
  "titan-account-service",
  "titan-core-types",
+ "titan-crossex-service",
  "titan-domain-types",
  "titan-event-engine",
  "titan-market-service",
@@ -6756,6 +6758,20 @@ dependencies = [
  "serde",
  "thiserror",
  "tokio",
+]
+
+[[package]]
+name = "titan-crossex-service"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror",
+ "titan-core-types",
+ "titan-domain-types",
+ "titan-event-engine",
+ "titan-market-service",
 ]
 
 [[package]]

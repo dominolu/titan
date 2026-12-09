@@ -52,6 +52,11 @@ impl BinanceFuturesClient {
         }
     }
 
+    /// The REST base this client was built with, which names the product it reads.
+    pub(crate) fn base_url(&self) -> &str {
+        &self.url
+    }
+
     pub(crate) fn with_depth_snapshot_limit(
         mut self,
         limit: u16,
@@ -402,12 +407,27 @@ impl BinanceFuturesClient {
     }
 
     pub async fn get_depth(&self, symbol: &str) -> Result<rest::Depth, BinanceFuturesError> {
+        // The depth path belongs to the product the base URL names: USDⓈ-M and COIN-M serve
+        // `/fapi` and `/dapi`, spot serves `/api/v3`. Deriving it from the base keeps the two from
+        // disagreeing, and keeps a spot market from quietly reading a futures book.
+        let futures_base =
+            self.url.contains("fapi.binance.com") || self.url.contains("dapi.binance.com");
+        let path = if !futures_base
+            && (self.url.contains("api.binance.com") || self.url.contains("/api/v3"))
+        {
+            format!(
+                "/api/v3/depth?symbol={symbol}&limit={}",
+                self.depth_snapshot_limit
+            )
+        } else {
+            format!(
+                "/fapi/v1/depth?symbol={symbol}&limit={}",
+                self.depth_snapshot_limit
+            )
+        };
         let response = self
             .client
-            .get(format!(
-                "{}/fapi/v1/depth?symbol={symbol}&limit={}",
-                self.url, self.depth_snapshot_limit
-            ))
+            .get(format!("{}{path}", self.url))
             .header("Accept", "application/json")
             .send()
             .await?;
